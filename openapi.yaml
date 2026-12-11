@@ -1,0 +1,507 @@
+openapi: 3.1.0
+info:
+  title: Payments API Blueprint
+  version: "2026-12-01"
+  summary: A reference design for payment API contracts, from onboarding to settlement.
+  description: |
+    A **sample, fictional API** showing the design rules in this repo:
+    small external status models, signed webhooks for every change, idempotent writes,
+    actionable errors, customer references on every object, and separate merchant and
+    payment-method (enrolment) lifecycles.
+
+    See the [design rules](https://github.com/mohitchandna26/payments-api-blueprint/blob/main/docs/02-design-rules.md)
+    and [journeys](https://github.com/mohitchandna26/payments-api-blueprint/blob/main/docs/03-journeys.md).
+  contact:
+    name: Mohit Chandna
+    url: https://github.com/mohitchandna26
+  license:
+    name: CC BY 4.0
+    url: https://creativecommons.org/licenses/by/4.0/
+servers:
+  - url: https://api.example.com/v1
+    description: Production (fictional)
+  - url: https://sandbox.api.example.com/v1
+    description: Sandbox (fictional)
+security:
+  - bearerAuth: []
+tags:
+  - name: Merchants
+    description: Onboard merchants and track their verification.
+  - name: Enrolments
+    description: Enable payment methods per merchant. Each enrolment has its own lifecycle.
+  - name: Payments
+    description: One payment object for every method. Redirect, QR and app flows differ only in `next_action`.
+  - name: Mandates
+    description: Shopper approvals for recurring payments.
+  - name: Refunds
+  - name: Disputes
+  - name: Payouts
+    description: Settlement and reconciliation.
+paths:
+  /merchants:
+    post:
+      tags: [Merchants]
+      summary: Create a merchant
+      operationId: createMerchant
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MerchantCreate' }
+      responses:
+        '201':
+          description: Merchant created. Status starts as `pending`; follow `merchant.status_changed` events.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Merchant' }
+        '4XX':
+          $ref: '#/components/responses/Error'
+  /merchants/{merchant_id}:
+    get:
+      tags: [Merchants]
+      summary: Get a merchant
+      operationId: getMerchant
+      parameters:
+        - $ref: '#/components/parameters/MerchantId'
+      responses:
+        '200':
+          description: The merchant, with its current status and any outstanding requirements.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Merchant' }
+        '4XX':
+          $ref: '#/components/responses/Error'
+  /merchants/{merchant_id}/enrolments:
+    post:
+      tags: [Enrolments]
+      summary: Enrol a merchant for a payment method
+      description: Returns `active` immediately when the scheme allows instant activation; otherwise `pending`, followed by an `enrolment.status_changed` event.
+      operationId: createEnrolment
+      parameters:
+        - $ref: '#/components/parameters/MerchantId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [payment_method]
+              properties:
+                payment_method: { type: string, examples: [wallet_x] }
+                external_reference: { type: string }
+      responses:
+        '201':
+          description: Enrolment created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Enrolment' }
+        '4XX':
+          $ref: '#/components/responses/Error'
+    get:
+      tags: [Enrolments]
+      summary: List a merchant's enrolments
+      operationId: listEnrolments
+      parameters:
+        - $ref: '#/components/parameters/MerchantId'
+      responses:
+        '200':
+          description: All enrolments for the merchant.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Enrolment' }
+  /payments:
+    post:
+      tags: [Payments]
+      summary: Create a payment
+      description: The same request works for every payment method. Read `next_action` to know whether to redirect, show a QR code or open an app.
+      operationId: createPayment
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PaymentCreate' }
+      responses:
+        '201':
+          description: Payment created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+              examples:
+                redirect:
+                  summary: Redirect-based method
+                  value:
+                    id: pay_7Hk2
+                    status: requires_action
+                    amount: { value: 4999, currency: EUR }
+                    payment_method: bank_redirect_x
+                    external_reference: order-1042
+                    next_action: { type: redirect, url: "https://pay.example.com/r/pay_7Hk2" }
+                qr:
+                  summary: QR-code method
+                  value:
+                    id: pay_9Lm4
+                    status: requires_action
+                    amount: { value: 12000, currency: AED }
+                    payment_method: wallet_x
+                    external_reference: order-2210
+                    next_action: { type: display_qr, qr_data: "EXAMPLE-QR-PAYLOAD", expires_at: "2026-12-10T10:15:00Z" }
+        '4XX':
+          $ref: '#/components/responses/Error'
+  /payments/{payment_id}:
+    get:
+      tags: [Payments]
+      summary: Get a payment
+      description: Use this, or the webhook, as the source of truth. Never rely on the shopper returning to `return_url`.
+      operationId: getPayment
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: The payment.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+  /payments/{payment_id}/refunds:
+    post:
+      tags: [Refunds]
+      summary: Refund a payment (full or partial)
+      operationId: createRefund
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amount: { $ref: '#/components/schemas/Money' }
+                external_reference: { type: string }
+      responses:
+        '201':
+          description: Refund accepted. Final result arrives as `refund.succeeded` or `refund.failed`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Refund' }
+        '4XX':
+          $ref: '#/components/responses/Error'
+  /mandates:
+    post:
+      tags: [Mandates]
+      summary: Create a mandate for recurring payments
+      operationId: createMandate
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [payment_method, merchant_id]
+              properties:
+                merchant_id: { type: string }
+                payment_method: { type: string }
+                max_amount: { $ref: '#/components/schemas/Money' }
+                frequency: { type: string, enum: [weekly, monthly, yearly, on_demand] }
+                return_url: { type: string, format: uri }
+                external_reference: { type: string }
+      responses:
+        '201':
+          description: Mandate created. The shopper approves it through `next_action`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Mandate' }
+  /disputes/{dispute_id}/evidence:
+    post:
+      tags: [Disputes]
+      summary: Submit evidence for a dispute
+      operationId: submitEvidence
+      parameters:
+        - name: dispute_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                description: { type: string }
+                document_ids: { type: array, items: { type: string } }
+      responses:
+        '200':
+          description: Evidence submitted; status moves to `under_review`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dispute' }
+  /payouts:
+    get:
+      tags: [Payouts]
+      summary: List payouts
+      operationId: listPayouts
+      parameters:
+        - name: merchant_id
+          in: query
+          schema: { type: string }
+        - name: starting_after
+          in: query
+          description: Cursor for pagination.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Payouts, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/Payout' } }
+                  has_more: { type: boolean }
+  /payouts/{payout_id}/transactions:
+    get:
+      tags: [Payouts]
+      summary: List every money movement in a payout
+      description: Payments, refunds, disputes and fees, each with the customer's `external_reference`, so every line reconciles.
+      operationId: listPayoutTransactions
+      parameters:
+        - name: payout_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Transactions in the payout.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type: { type: string, enum: [payment, refund, dispute, fee, adjustment] }
+                        source_id: { type: string }
+                        external_reference: { type: string }
+                        gross: { $ref: '#/components/schemas/Money' }
+                        fee: { $ref: '#/components/schemas/Money' }
+                        net: { $ref: '#/components/schemas/Money' }
+webhooks:
+  merchant.status_changed:
+    post:
+      summary: A merchant's status changed
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Event' }
+      responses:
+        '200': { description: Acknowledge within 10 seconds. Failed deliveries are retried with backoff. }
+  enrolment.status_changed:
+    post:
+      summary: An enrolment's status changed
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Event' }
+      responses:
+        '200': { description: Acknowledged. }
+  payment.succeeded:
+    post:
+      summary: A payment succeeded
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Event' }
+      responses:
+        '200': { description: Acknowledged. }
+  payment.failed:
+    post:
+      summary: A payment failed
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Event' }
+      responses:
+        '200': { description: Acknowledged. }
+  dispute.created:
+    post:
+      summary: A dispute was raised. Respond before `respond_by`
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Event' }
+      responses:
+        '200': { description: Acknowledged. }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: A client-generated UUID. Retrying with the same key and body returns the original result without repeating the operation. Kept for at least 24 hours.
+      schema: { type: string, format: uuid }
+    MerchantId:
+      name: merchant_id
+      in: path
+      required: true
+      schema: { type: string }
+    PaymentId:
+      name: payment_id
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Error:
+      description: An actionable error (RFC 9457 problem details, extended with `code` and `next_action`).
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Money:
+      type: object
+      required: [value, currency]
+      properties:
+        value: { type: integer, description: Amount in minor units, e.g. 4999 = 49.99 }
+        currency: { type: string, description: ISO 4217 code, examples: [EUR] }
+    MerchantCreate:
+      type: object
+      required: [legal_name, country]
+      properties:
+        legal_name: { type: string }
+        trading_name: { type: string }
+        country: { type: string, description: ISO 3166-1 alpha-2 }
+        registration_number: { type: string }
+        website: { type: string, format: uri }
+        industry_code: { type: string, description: Merchant category code }
+        external_reference: { type: string, description: Your own ID for this merchant. Echoed in every event and report. }
+    Merchant:
+      allOf:
+        - $ref: '#/components/schemas/MerchantCreate'
+        - type: object
+          properties:
+            id: { type: string }
+            status:
+              type: string
+              enum: [pending, action_required, active, suspended, closed]
+              description: Small external lifecycle. Internal review steps are not exposed.
+            status_reason: { type: [string, 'null'], examples: [documents_required, risk_review] }
+            requirements:
+              type: array
+              description: What's needed to become or stay active.
+              items:
+                type: object
+                properties:
+                  field: { type: string, examples: [proof_of_address] }
+                  due_by: { type: string, format: date-time }
+            created: { type: string, format: date-time }
+    Enrolment:
+      type: object
+      properties:
+        id: { type: string }
+        merchant_id: { type: string }
+        payment_method: { type: string }
+        status: { type: string, enum: [pending, active, rejected, suspended, closed] }
+        status_reason: { type: [string, 'null'], examples: [settlement_account_closed, scheme_review] }
+        external_reference: { type: string }
+    PaymentCreate:
+      type: object
+      required: [merchant_id, amount, payment_method]
+      properties:
+        merchant_id: { type: string }
+        amount: { $ref: '#/components/schemas/Money' }
+        payment_method: { type: string }
+        return_url: { type: string, format: uri }
+        mandate_id: { type: string, description: For recurring payments. }
+        payment_token: { type: string, description: For one-click or merchant-initiated payments. }
+        shopper_present: { type: boolean, default: true }
+        store_credentials: { type: boolean, default: false }
+        external_reference: { type: string }
+    Payment:
+      type: object
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [requires_action, processing, succeeded, failed, canceled, expired] }
+        amount: { $ref: '#/components/schemas/Money' }
+        payment_method: { type: string }
+        external_reference: { type: string }
+        next_action: { $ref: '#/components/schemas/NextAction' }
+        failure: { $ref: '#/components/schemas/Error' }
+    NextAction:
+      type: [object, 'null']
+      properties:
+        type: { type: string, enum: [redirect, display_qr, open_app] }
+        url: { type: string, format: uri }
+        qr_data: { type: string }
+        app_url: { type: string }
+        expires_at: { type: string, format: date-time }
+    Mandate:
+      type: object
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [pending, active, revoked, expired, failed] }
+        next_action: { $ref: '#/components/schemas/NextAction' }
+        external_reference: { type: string }
+    Refund:
+      type: object
+      properties:
+        id: { type: string }
+        payment_id: { type: string }
+        status: { type: string, enum: [pending, succeeded, failed] }
+        amount: { $ref: '#/components/schemas/Money' }
+        refund_method: { type: string, enum: [native, bank_transfer], description: How the refund reached the shopper. }
+        external_reference: { type: string }
+    Dispute:
+      type: object
+      properties:
+        id: { type: string }
+        payment_id: { type: string }
+        status: { type: string, enum: [needs_response, under_review, won, lost, accepted] }
+        amount: { $ref: '#/components/schemas/Money' }
+        reason: { type: string }
+        respond_by: { type: string, format: date-time }
+        liability: { type: string, enum: [merchant, platform, provider] }
+    Payout:
+      type: object
+      properties:
+        id: { type: string }
+        merchant_id: { type: string }
+        status: { type: string, enum: [scheduled, paid, failed] }
+        amount: { $ref: '#/components/schemas/Money' }
+        arrival_date: { type: string, format: date }
+    Event:
+      type: object
+      description: Delivered at least once and signed with an HMAC header (`Signature`). Deduplicate by `id`; compare `created` to handle out-of-order delivery.
+      properties:
+        id: { type: string }
+        type: { type: string, examples: [merchant.status_changed] }
+        created: { type: string, format: date-time }
+        data:
+          type: object
+          description: The object's current state.
+    Error:
+      type: object
+      properties:
+        type: { type: string, format: uri }
+        code: { type: string, examples: [merchant_country_not_supported] }
+        message: { type: string }
+        next_action: { type: string, description: What the integrator should do next. }
+        request_id: { type: string }
